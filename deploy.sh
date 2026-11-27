@@ -139,20 +139,25 @@ fi
 
 # Create remote directory
 log_info "Creating remote directory structure..."
-ssh -p "$REMOTE_PORT" "$REMOTE_USER@$REMOTE_HOST" "$SUDO mkdir -p $REMOTE_DIR/{modules,templates,static} && $SUDO chown -R $REMOTE_USER:$REMOTE_USER $REMOTE_DIR"
+ssh -p "$REMOTE_PORT" "$REMOTE_USER@$REMOTE_HOST" "$SUDO mkdir -p $REMOTE_DIR && $SUDO chown -R $REMOTE_USER:$REMOTE_USER $REMOTE_DIR"
 
-# Transfer files
-log_info "Transferring project files..."
-scp -P "$REMOTE_PORT" vasili.py "$REMOTE_USER@$REMOTE_HOST:$REMOTE_DIR/"
-# Top-level helper modules are not globbed; the BLE control interface lives in
-# its own file and must be copied explicitly.
-scp -P "$REMOTE_PORT" ble_peripheral.py "$REMOTE_USER@$REMOTE_HOST:$REMOTE_DIR/"
-scp -P "$REMOTE_PORT" requirements.txt "$REMOTE_USER@$REMOTE_HOST:$REMOTE_DIR/"
-scp -P "$REMOTE_PORT" vasili.service "$REMOTE_USER@$REMOTE_HOST:$REMOTE_DIR/"
-scp -P "$REMOTE_PORT" modules/*.py "$REMOTE_USER@$REMOTE_HOST:$REMOTE_DIR/modules/" 2>/dev/null || log_warn "No module files found"
-scp -P "$REMOTE_PORT" templates/*.html "$REMOTE_USER@$REMOTE_HOST:$REMOTE_DIR/templates/" 2>/dev/null || log_warn "No template files found"
-# Vendored static assets (e.g. socket.io) so the UI works fully offline.
-scp -P "$REMOTE_PORT" static/* "$REMOTE_USER@$REMOTE_HOST:$REMOTE_DIR/static/" 2>/dev/null || log_warn "No static files found"
+# Transfer files.
+#
+# vasili.py imports many repo-root modules (config.py, logging_config.py,
+# network_isolation.py, …) and loads pipeline stages from modules/stages/ and
+# tunnel helpers from modules/helpers/, plus it needs config.yaml and
+# wordlists/. Rather than hand-list files (which silently drifts out of date
+# and left a deployed Pi crashing on import), ship the whole working tree and
+# exclude only the dev-/CI-only parts that never run on a device.
+log_info "Transferring project files (working tree, minus dev-only dirs)..."
+tar -cf - \
+    --exclude='.git' --exclude='venv' --exclude='.venv' \
+    --exclude='__pycache__' --exclude='*.pyc' \
+    --exclude='.playwright' --exclude='dist' \
+    --exclude='tests' --exclude='ios' --exclude='helper' \
+    --exclude='image' --exclude='.github' --exclude='docs' \
+    --exclude='Downloads' --exclude='deploy.sh' \
+    . | ssh -p "$REMOTE_PORT" "$REMOTE_USER@$REMOTE_HOST" "tar -xf - -C $REMOTE_DIR"
 
 # Install system dependencies
 log_info "Installing system dependencies..."

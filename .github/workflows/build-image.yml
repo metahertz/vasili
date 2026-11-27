@@ -1,0 +1,108 @@
+name: Build SD-card image
+
+# Produce a ready-to-flash Vasili Raspberry Pi image. This is intentionally
+# NOT part of the per-PR CI (an emulated arm64 image build takes ~20-45 min):
+#   * run it on demand from the Actions tab (workflow_dispatch), or
+#   * tag a release (v*) and the image is built and attached to that release.
+on:
+  workflow_dispatch:
+    inputs:
+      grow_mb:
+        description: "MiB to grow the rootfs before provisioning"
+        required: false
+        default: "3500"
+      hostname:
+        description: "Hostname baked into the image"
+        required: false
+        default: "vasili"
+      base_image_url:
+        description: "Override the Ubuntu base image URL (must match the checksum in image/config.env, or also set base_image_sha256)"
+        required: false
+        default: ""
+      base_image_sha256:
+        description: "Override the base image sha256 (only if you changed base_image_url)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write   # needed to attach the image to the GitHub Release on tags
+
+jobs:
+  # Fast, unprivileged gate: syntax, package names, base-image URL/checksum.
+  selftest:
+    name: Validate build tooling
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Run selftest
+        run: bash image/selftest.sh
+
+  build:
+    name: Build image
+    needs: selftest
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # so `git describe` can label the artifact
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+                      /opt/hostedtoolcache /usr/local/share/boost || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-user-static binfmt-support \
+            cloud-guest-utils e2fsprogs dosfstools gdisk zerofree \
+            xz-utils curl parted
+          # Confirm arm64 binfmt is registered (qemu-user-static registers it
+          # with the F flag, which is what makes the chroot work).
+          test -e /proc/sys/fs/binfmt_misc/qemu-aarch64 \
+            || sudo update-binfmts --enable qemu-aarch64
+          cat /proc/sys/fs/binfmt_misc/qemu-aarch64 | head -3
+
+      - name: Build SD-card image
+        env:
+          GROW_MB: ${{ github.event.inputs.grow_mb || '3500' }}
+          VASILI_HOSTNAME: ${{ github.event.inputs.hostname || 'vasili' }}
+        run: |
+          # Optional base-image override (keeps URL + checksum together).
+          if [ -n "${{ github.event.inputs.base_image_url }}" ]; then
+            export BASE_IMAGE_URL="${{ github.event.inputs.base_image_url }}"
+          fi
+          if [ -n "${{ github.event.inputs.base_image_sha256 }}" ]; then
+            export BASE_IMAGE_SHA256="${{ github.event.inputs.base_image_sha256 }}"
+          fi
+          sudo --preserve-env=GROW_MB,VASILI_HOSTNAME,BASE_IMAGE_URL,BASE_IMAGE_SHA256 \
+            WORK_DIR="$RUNNER_TEMP/vasili-image" \
+            OUTPUT_DIR="$GITHUB_WORKSPACE/dist" \
+            bash image/build.sh
+          ls -lh dist/
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vasili-raspi-image
+          path: |
+            dist/*.img.xz
+            dist/*.img.xz.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Attach image to release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" \
+            dist/*.img.xz dist/*.img.xz.sha256 --clobber
