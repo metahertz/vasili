@@ -161,4 +161,17 @@ ble:
   # Require BLE pairing/bonding (an encrypted link) before honouring control
   # writes. Set to false only on a trusted bench — it removes all access
   # control, matching the no-auth web UI.
+  #
+  # NOTE: pairing is "Just Works" — it encrypts the link but does not
+  # authenticate the peer, so by itself it does not stop someone in range from
+  # pairing and sending commands. For real access control, list the phones you
+  # trust in allowed_devices below.
   require_pairing: true
+
+  # Optional allowlist of Bluetooth device addresses (MACs) permitted to issue
+  # control writes (select a network, HostAP on/off). Status/scan reads are
+  # never gated. Leave empty to allow any connected device. Any case and
+  # :/-/_ separators are accepted.
+  # allowed_devices:
+  #   - "AA:BB:CC:DD:EE:FF"
+  allowed_devices: []

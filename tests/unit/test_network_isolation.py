@@ -75,18 +75,12 @@ class TestGetInterfaceGateway:
 class TestSetupInterfaceRouting:
 
     def test_sets_up_routing(self, mock_subprocess, mock_netifaces):
-        mock_subprocess.run.side_effect = [
-            # nmcli gateway query
-            MagicMock(returncode=0, stdout='IP4.GATEWAY:192.168.1.1\n'),
-            # ip route flush
-            MagicMock(returncode=0),
-            # ip rule del (cleanup)
-            MagicMock(returncode=0),
-            # ip route add
-            MagicMock(returncode=0, stderr=''),
-            # ip rule add
-            MagicMock(returncode=0, stderr=''),
-        ]
+        # The gateway query reads stdout; every ip command returns success.
+        # (Cleanup now flushes stale rules in a bounded loop, so the exact
+        # call count is not asserted — only the resulting routing info.)
+        mock_subprocess.run.return_value = MagicMock(
+            returncode=0, stdout='IP4.GATEWAY:192.168.1.1\n', stderr='',
+        )
 
         result = network_isolation.setup_interface_routing('wlan0')
 
@@ -109,11 +103,9 @@ class TestSetupInterfaceRouting:
         assert result is None
 
     def test_assigns_unique_tables(self, mock_subprocess, mock_netifaces):
-        mock_subprocess.run.side_effect = [
-            MagicMock(returncode=0, stdout='IP4.GATEWAY:192.168.1.1\n'),
-            MagicMock(returncode=0), MagicMock(returncode=0),
-            MagicMock(returncode=0, stderr=''), MagicMock(returncode=0, stderr=''),
-        ] * 2
+        mock_subprocess.run.return_value = MagicMock(
+            returncode=0, stdout='IP4.GATEWAY:192.168.1.1\n', stderr='',
+        )
 
         r1 = network_isolation.setup_interface_routing('wlan0')
         r2 = network_isolation.setup_interface_routing('wlan1')
@@ -123,11 +115,9 @@ class TestSetupInterfaceRouting:
         assert r2['table'] == 101
 
     def test_same_interface_reuses_table(self, mock_subprocess, mock_netifaces):
-        mock_subprocess.run.side_effect = [
-            MagicMock(returncode=0, stdout='IP4.GATEWAY:192.168.1.1\n'),
-            MagicMock(returncode=0), MagicMock(returncode=0),
-            MagicMock(returncode=0, stderr=''), MagicMock(returncode=0, stderr=''),
-        ] * 2
+        mock_subprocess.run.return_value = MagicMock(
+            returncode=0, stdout='IP4.GATEWAY:192.168.1.1\n', stderr='',
+        )
 
         r1 = network_isolation.setup_interface_routing('wlan0')
         r2 = network_isolation.setup_interface_routing('wlan0')
@@ -146,13 +136,17 @@ class TestTeardownInterfaceRouting:
             'interface': 'wlan0',
         }
 
+        # No rule remains, so the flush loop stops after its first del.
+        mock_subprocess.run.return_value = MagicMock(returncode=2, stderr='')
+
         network_isolation.teardown_interface_routing('wlan0', routing_info)
 
         calls = mock_subprocess.run.call_args_list
-        # Should have called ip rule del and ip route flush
-        assert len(calls) == 2
-        assert 'rule' in str(calls[0])
-        assert 'flush' in str(calls[1])
+        # Should have deleted the rule(s) for the table then flushed the table.
+        assert any('rule' in str(c) and 'del' in str(c) for c in calls)
+        assert any('route' in str(c) and 'flush' in str(c) for c in calls)
+        # Last action is the route flush.
+        assert 'flush' in str(calls[-1])
 
     def test_handles_none_routing_info(self, mock_subprocess):
         # Should not raise

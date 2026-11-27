@@ -21,11 +21,35 @@ from logging_config import get_logger
 
 logger = get_logger('network_isolation')
 
-# Routing table numbers: 100+ range, one per interface
+# Routing table numbers: 100+ range, one per interface. The ip-rule priority
+# is derived from the table number so every interface gets a distinct, stable
+# priority (rather than all sharing one), keeping rule ordering deterministic.
 _TABLE_BASE = 100
+_PRIORITY_BASE = 100
 _table_map: dict[str, int] = {}
 _next_table = _TABLE_BASE
 _table_lock = threading.Lock()
+
+
+def _priority_for_table(table: int) -> int:
+    """Distinct ip-rule priority for a table (stable across calls)."""
+    return _PRIORITY_BASE + (table - _TABLE_BASE)
+
+
+def _flush_rules_for_table(table: int) -> None:
+    """Delete every ip rule pointing at ``table``, regardless of selector.
+
+    ``ip rule del lookup <table>`` removes one matching rule per call, so loop
+    until none remain. This clears a stale rule left by a previous IP on the
+    same interface (same table) that a ``from <current-ip>`` delete would miss.
+    """
+    for _ in range(16):
+        result = subprocess.run(
+            ['ip', 'rule', 'del', 'lookup', str(table)],
+            capture_output=True, check=False,
+        )
+        if result.returncode != 0:
+            break
 
 
 def _get_table_for_interface(interface: str) -> int:
@@ -74,7 +98,7 @@ def get_interface_gateway(interface: str) -> Optional[str]:
         for line in result.stdout.strip().split('\n'):
             if line.startswith('IP4.GATEWAY:'):
                 gw = line.split(':', 1)[1].strip()
-                if gw and gw != '--' and gw != '':
+                if gw and gw != '--':
                     return gw
     except Exception as e:
         logger.debug(f'Could not get gateway for {interface}: {e}')
@@ -105,14 +129,14 @@ def setup_interface_routing(interface: str) -> Optional[dict]:
         return None
 
     table = _get_table_for_interface(interface)
+    priority = _priority_for_table(table)
 
-    # Idempotent cleanup before adding
+    # Idempotent cleanup before adding: drop any rules pointing at this table
+    # (covers a stale rule from a previous IP on the same interface), then
+    # flush the table's routes.
+    _flush_rules_for_table(table)
     subprocess.run(
         ['ip', 'route', 'flush', 'table', str(table)],
-        capture_output=True, check=False,
-    )
-    subprocess.run(
-        ['ip', 'rule', 'del', 'from', ip, 'lookup', str(table)],
         capture_output=True, check=False,
     )
 
@@ -130,7 +154,8 @@ def setup_interface_routing(interface: str) -> Optional[dict]:
 
     # Add ip rule to direct traffic from this IP to the interface's table
     result = subprocess.run(
-        ['ip', 'rule', 'add', 'from', ip, 'lookup', str(table), 'priority', '100'],
+        ['ip', 'rule', 'add', 'from', ip, 'lookup', str(table),
+         'priority', str(priority)],
         capture_output=True, text=True,
     )
     if result.returncode != 0:
@@ -165,16 +190,12 @@ def teardown_interface_routing(interface: str, routing_info: dict):
     if not routing_info:
         return
 
-    ip = routing_info.get('ip')
     table = routing_info.get('table')
 
-    if ip and table:
-        subprocess.run(
-            ['ip', 'rule', 'del', 'from', ip, 'lookup', str(table)],
-            capture_output=True, check=False,
-        )
-
     if table:
+        # Remove every rule for this table (not just the one from the recorded
+        # IP) so a rule added after a mid-session IP change is cleaned up too.
+        _flush_rules_for_table(table)
         subprocess.run(
             ['ip', 'route', 'flush', 'table', str(table)],
             capture_output=True, check=False,

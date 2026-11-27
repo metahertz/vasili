@@ -75,6 +75,37 @@ _FRAME_CONT = 0x00   # [0x00][data...]
 
 
 # ---------------------------------------------------------------------------
+# Device-address helpers (allowlist access control) — pure, testable.
+# ---------------------------------------------------------------------------
+def normalize_addr(addr: str) -> str:
+    """Normalize a BLE/MAC address to ``AA:BB:CC:DD:EE:FF`` for comparison.
+
+    Accepts any case and ``:``/``-``/``_`` separators (or none). Returns ''
+    for input that does not look like a 6-octet address.
+    """
+    if not addr:
+        return ''
+    hex_only = ''.join(c for c in addr if c in '0123456789abcdefABCDEF')
+    if len(hex_only) != 12:
+        return ''
+    return ':'.join(hex_only[i:i + 2] for i in range(0, 12, 2)).upper()
+
+
+def addr_from_device_path(path: str) -> str:
+    """Extract a normalized MAC from a BlueZ device object path.
+
+    BlueZ passes the peer as e.g. ``/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF`` in
+    a characteristic call's ``options['device']``. Returns '' if not parseable.
+    """
+    if not path:
+        return ''
+    leaf = str(path).rsplit('/', 1)[-1]
+    if leaf.startswith('dev_'):
+        leaf = leaf[4:]
+    return normalize_addr(leaf)
+
+
+# ---------------------------------------------------------------------------
 # Framing — pure, testable, mirrored by the iOS client.
 # ---------------------------------------------------------------------------
 def frame_payload(payload: bytes, frame_size: int = DEFAULT_FRAME_SIZE) -> List[bytes]:
@@ -252,6 +283,40 @@ class CommandDispatcher:
     def _encode(obj: dict) -> bytes:
         return json.dumps(obj, separators=(',', ':')).encode('utf-8')
 
+    @staticmethod
+    def status_value_bytes(summary: dict, limit: int) -> bytes:
+        """Encode ``summary`` as JSON guaranteed to be ``<= limit`` bytes *and*
+        still valid.
+
+        The Status characteristic value is a single fixed-size blob that a BLE
+        read/notify truncates at the negotiated MTU. A realistic summary (long
+        SSIDs, a ``hostap_last_error`` string) easily exceeds ``limit``, and a
+        blind ``[:limit]`` slice leaves a half-finished JSON object that the
+        client silently fails to decode — so pushed status updates never land.
+
+        Instead, drop the variable-length string fields in order of
+        dispensability until the value fits (every field but ``ready`` is
+        optional on the client, and the full, untruncated status is always
+        available via the framed ``status`` command). The small scalar fields
+        are always preserved, so the push stays useful.
+        """
+        data = {k: v for k, v in summary.items() if v is not None}
+        encoded = CommandDispatcher._encode(data)
+        if len(encoded) <= limit:
+            return encoded
+        for field in ('hostap_last_error', 'current_bridge_ssid', 'hostap_ssid'):
+            if data.pop(field, None) is not None:
+                encoded = CommandDispatcher._encode(data)
+                if len(encoded) <= limit:
+                    return encoded
+        # Fallback: only the always-small scalar fields (never needs slicing).
+        minimal = {'ready': bool(summary.get('ready'))}
+        for k in ('scanning', 'networks_found', 'cards_in_use',
+                  'hostap_active', 'reconnect_events'):
+            if summary.get(k) is not None:
+                minimal[k] = summary[k]
+        return CommandDispatcher._encode(minimal)[:limit]
+
 
 # ---------------------------------------------------------------------------
 # BLE peripheral — D-Bus / BlueZ plumbing (lazy, optional).
@@ -270,6 +335,13 @@ class BLEPeripheral:
         self.adapter = getattr(cfg, 'adapter', 'hci0')
         self.device_name = getattr(cfg, 'device_name', 'Vasili')
         self.require_pairing = getattr(cfg, 'require_pairing', True)
+        # Normalized allowlist of device addresses permitted to issue control
+        # writes. Empty => allow any connected device (status/scan unaffected).
+        self.allowed_devices = {
+            a for a in (normalize_addr(d)
+                        for d in (getattr(cfg, 'allowed_devices', None) or []))
+            if a
+        }
 
         self._thread: Optional[threading.Thread] = None
         self._loop = None              # GLib.MainLoop, set in _run
@@ -322,6 +394,7 @@ class BLEPeripheral:
             'adapter': self.adapter,
             'device_name': self.device_name,
             'require_pairing': self.require_pairing,
+            'allowed_devices': sorted(self.allowed_devices),
             'last_error': self._last_error,
         }
 
@@ -376,6 +449,7 @@ class BLEPeripheral:
 
         dispatcher = self._dispatcher
         require_pairing = self.require_pairing
+        allowed_devices = self.allowed_devices
         frame_size = DEFAULT_FRAME_SIZE
         device_name = self.device_name
 
@@ -489,11 +563,13 @@ class BLEPeripheral:
                 self.refresh_value()
 
             def refresh_value(self):
-                payload = CommandDispatcher._encode(dispatcher.status_summary())
-                # Status stays small by design; if it ever exceeds the MTU it
-                # is simply truncated for the cheap-poll value (the full status
-                # is always available via the "status" command).
-                self._emit_value(payload[:frame_size])
+                # Guaranteed-valid JSON within the frame budget: drops the
+                # variable-length string fields rather than truncating the blob
+                # into unparseable JSON (the full status is always available via
+                # the framed "status" command). See status_value_bytes.
+                payload = CommandDispatcher.status_value_bytes(
+                    dispatcher.status_summary(), frame_size)
+                self._emit_value(payload)
                 return False  # so GLib.idle_add does not reschedule
 
             def ReadValue(self, options):
@@ -517,6 +593,20 @@ class BLEPeripheral:
                 self._response = response_char
 
             def WriteValue(self, value, options):
+                # Access control: when an allowlist is configured, only pinned
+                # devices may drive control commands. "Just Works" pairing
+                # encrypts but does not authenticate the peer, so this is the
+                # layer that actually gates who can act. An empty allowlist
+                # keeps the open-bench behaviour.
+                if allowed_devices:
+                    addr = addr_from_device_path(options.get('device', ''))
+                    if addr not in allowed_devices:
+                        logger.warning(
+                            'BLE: rejected control write from %s (not in '
+                            'allowed_devices)', addr or '<unknown>')
+                        self._response.send(
+                            CommandDispatcher._encode({'error': 'unauthorized'}))
+                        return
                 raw = bytes(bytearray(value))
                 reply = dispatcher.dispatch(raw)
                 self._response.send(reply)
@@ -633,12 +723,14 @@ class BLEPeripheral:
 
             # Register the Just Works agent as default.
             agent = Agent(bus, Agent.PATH)
+            agent_mgr = None
             try:
                 agent_mgr = dbus.Interface(
                     bus.get_object(BLUEZ, '/org/bluez'), AGENT_MANAGER_IFACE)
                 agent_mgr.RegisterAgent(Agent.PATH, 'NoInputNoOutput')
                 agent_mgr.RequestDefaultAgent(Agent.PATH)
             except Exception as e:
+                agent_mgr = None
                 logger.warning(f'BLE: could not register pairing agent: {e}')
 
             # Build + register the GATT application.
@@ -684,12 +776,19 @@ class BLEPeripheral:
             self._loop = GLib.MainLoop()
             self._loop.run()
 
-            # Loop exited (stop() called) — best-effort cleanup.
-            try:
-                adv_mgr.UnregisterAdvertisement(advert.PATH)
-                gatt_mgr.UnregisterApplication(app.PATH)
-            except Exception:
-                pass
+            # Loop exited (stop() called) — best-effort cleanup. Unregister
+            # each object independently so one failure doesn't leak the others,
+            # and drop the pairing agent too (it was registered separately).
+            for label, undo in (
+                ('advertisement', lambda: adv_mgr.UnregisterAdvertisement(advert.PATH)),
+                ('gatt application', lambda: gatt_mgr.UnregisterApplication(app.PATH)),
+                ('pairing agent',
+                 lambda: agent_mgr and agent_mgr.UnregisterAgent(Agent.PATH)),
+            ):
+                try:
+                    undo()
+                except Exception as e:
+                    logger.debug('BLE: cleanup of %s failed: %s', label, e)
         except Exception as e:
             self._available = False
             self._last_error = f'BLE bring-up failed: {e}'

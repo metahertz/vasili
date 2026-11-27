@@ -54,6 +54,88 @@ def test_frame_rejects_tiny_frame_size():
         ble.frame_payload(b'x', 5)
 
 
+# --------------------------------------------------------------------------
+# Status characteristic value (fixed-size blob — must stay valid JSON)
+# --------------------------------------------------------------------------
+def test_status_value_small_summary_untouched():
+    summary = {'ready': True, 'scanning': False, 'networks_found': 3}
+    value = ble.CommandDispatcher.status_value_bytes(
+        summary, ble.DEFAULT_FRAME_SIZE)
+    assert json.loads(value) == summary
+
+
+def test_status_value_oversized_stays_valid_json_within_budget():
+    # Long SSIDs + a verbose hostap error push the full summary well past the
+    # frame budget; a blind truncation would corrupt the JSON (regression).
+    summary = {
+        'ready': True, 'scanning': True, 'networks_found': 42, 'cards_in_use': 3,
+        'current_bridge_ssid': 'A' * 32, 'hostap_active': True,
+        'hostap_ssid': 'B' * 32,
+        'hostap_last_error': 'hostapd failed: nl80211 driver init failed '
+                             'for wlan1 — verbose diagnostic tail',
+        'reconnect_events': 7,
+    }
+    assert len(ble.CommandDispatcher._encode(summary)) > ble.DEFAULT_FRAME_SIZE
+    value = ble.CommandDispatcher.status_value_bytes(
+        summary, ble.DEFAULT_FRAME_SIZE)
+    assert len(value) <= ble.DEFAULT_FRAME_SIZE
+    decoded = json.loads(value)  # must not raise
+    # The small scalar fields and 'ready' survive; long strings may be dropped.
+    assert decoded['ready'] is True
+    assert decoded['networks_found'] == 42
+    assert decoded['cards_in_use'] == 3
+
+
+# --------------------------------------------------------------------------
+# Device-address helpers (control-write allowlist)
+# --------------------------------------------------------------------------
+def test_normalize_addr_variants():
+    assert ble.normalize_addr('aa:bb:cc:dd:ee:ff') == 'AA:BB:CC:DD:EE:FF'
+    assert ble.normalize_addr('AA-BB-CC-DD-EE-FF') == 'AA:BB:CC:DD:EE:FF'
+    assert ble.normalize_addr('aabbccddeeff') == 'AA:BB:CC:DD:EE:FF'
+    assert ble.normalize_addr('AA_BB_CC_DD_EE_FF') == 'AA:BB:CC:DD:EE:FF'
+
+
+def test_normalize_addr_rejects_bad_input():
+    assert ble.normalize_addr('') == ''
+    assert ble.normalize_addr('not-a-mac') == ''
+    assert ble.normalize_addr('aa:bb:cc') == ''  # too short
+
+
+def test_addr_from_device_path():
+    assert (ble.addr_from_device_path('/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF')
+            == 'AA:BB:CC:DD:EE:FF')
+    assert ble.addr_from_device_path('') == ''
+    assert ble.addr_from_device_path('/org/bluez/hci0') == ''
+
+
+def test_peripheral_normalizes_allowlist():
+    class _Cfg:
+        adapter = 'hci0'
+        device_name = 'Vasili'
+        require_pairing = True
+        allowed_devices = ['aa:bb:cc:dd:ee:ff', 'bad', '11-22-33-44-55-66']
+
+    p = ble.BLEPeripheral(lambda: None, _Cfg())
+    assert p.allowed_devices == {'AA:BB:CC:DD:EE:FF', '11:22:33:44:55:66'}
+    assert sorted(p.get_status()['allowed_devices']) == [
+        '11:22:33:44:55:66', 'AA:BB:CC:DD:EE:FF']
+
+
+def test_status_value_extreme_falls_back_to_scalars():
+    summary = {
+        'ready': False, 'scanning': True,
+        'current_bridge_ssid': 'X' * 200, 'hostap_ssid': 'Y' * 200,
+        'hostap_last_error': 'z' * 400,
+    }
+    value = ble.CommandDispatcher.status_value_bytes(
+        summary, ble.DEFAULT_FRAME_SIZE)
+    assert len(value) <= ble.DEFAULT_FRAME_SIZE
+    decoded = json.loads(value)
+    assert decoded['ready'] is False
+    assert decoded['scanning'] is True
+
+
 def test_reassembler_resets_between_messages():
     r = ble.Reassembler()
     first = b'hello world payload one'

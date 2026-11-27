@@ -162,7 +162,17 @@ class BLEConfig:
     # Require BLE pairing/bonding (encrypted link) before control writes are
     # honoured. When False, characteristics are exposed without the encrypt
     # flags (matches the no-auth web UI; only do this on a trusted bench).
+    #
+    # NOTE: pairing here is "Just Works" (NoInputNoOutput) — it encrypts the
+    # link but does NOT authenticate the peer, so on its own it does not stop
+    # an attacker in range from pairing and issuing control commands. For real
+    # access control, pin the phones you trust via ``allowed_devices`` below.
     require_pairing: bool = True
+    # Optional allowlist of BLE device addresses (MACs, any case/separator)
+    # permitted to issue *control writes* (select network, HostAP on/off).
+    # Empty = allow any connected device (status/scan reads are never gated).
+    # Example: ['AA:BB:CC:DD:EE:FF'].
+    allowed_devices: list = field(default_factory=list)
 
 
 @dataclass
@@ -281,11 +291,13 @@ class VasiliConfig:
 
         if 'ble' in data:
             ble_data = data['ble'] or {}
+            allowed = ble_data.get('allowed_devices') or []
             config.ble = BLEConfig(
                 enabled=ble_data.get('enabled', True),
                 adapter=ble_data.get('adapter', 'hci0'),
                 device_name=ble_data.get('device_name', 'Vasili'),
                 require_pairing=ble_data.get('require_pairing', True),
+                allowed_devices=list(allowed) if isinstance(allowed, list) else [],
             )
 
         if 'consent' in data:
