@@ -29,7 +29,21 @@ SERIES="${SERIES:-noble}"
 fail=0
 pass() { printf '  \033[0;32mok\033[0m   %s\n' "$*"; }
 bad()  { printf '  \033[0;31mFAIL\033[0m %s\n' "$*"; fail=$((fail + 1)); }
+warn() { printf '  \033[0;33mwarn\033[0m %s\n' "$*"; }
 head() { printf '\n== %s ==\n' "$*"; }
+
+# HTTP status for a URL, retried a few times so a flaky mirror (504/000) does
+# not fail CI. Prints the last status code seen; 200/404 are definitive and
+# stop early, anything else is retried with a short backoff.
+http_status() {
+    local url="$1" tries="${2:-4}" code=""
+    for ((i = 1; i <= tries; i++)); do
+        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -L "$url" || true)"
+        case "$code" in 200|404) break ;; esac
+        sleep $((i * 2))
+    done
+    printf '%s' "$code"
+}
 
 # --------------------------------------------------------------------------
 head "shell syntax"
@@ -80,14 +94,24 @@ pkgcount="$(wc -w <<<"$pkgs")"
 
 if [ "$OFFLINE" -eq 0 ]; then
     head "apt packages exist in $SERIES"
+    # Only a definitive 404 means the package is really missing; 504/000/etc.
+    # are mirror hiccups (packages.ubuntu.com is flaky) and must not fail CI.
     for p in $pkgs; do
-        code="$(curl -s -o /dev/null -w '%{http_code}' "https://packages.ubuntu.com/$SERIES/$p")"
-        if [ "$code" = "200" ]; then pass "$p"; else bad "$p not found in $SERIES (HTTP $code)"; fi
+        code="$(http_status "https://packages.ubuntu.com/$SERIES/$p")"
+        case "$code" in
+            200) pass "$p" ;;
+            404) bad  "$p not found in $SERIES (HTTP 404)" ;;
+            *)   warn "$p — could not verify (HTTP $code, mirror flaky); skipping" ;;
+        esac
     done
 
     head "base image is reachable + checksum pin is sane"
-    code="$(curl -s -o /dev/null -w '%{http_code}' -I -L "$BASE_IMAGE_URL")"
-    [ "$code" = "200" ] && pass "base image URL HTTP 200" || bad "base image URL HTTP $code"
+    code="$(http_status "$BASE_IMAGE_URL")"
+    case "$code" in
+        200) pass "base image URL HTTP 200" ;;
+        404) bad  "base image URL HTTP 404 — pin is wrong" ;;
+        *)   warn "base image URL — could not verify (HTTP $code); skipping" ;;
+    esac
     [[ "$BASE_IMAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] && pass "sha256 pin well-formed" || bad "sha256 pin malformed"
 else
     printf '\n(offline mode — skipped network checks)\n'
