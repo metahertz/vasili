@@ -15,6 +15,11 @@ on:
         description: "Hostname baked into the image"
         required: false
         default: "vasili"
+      skip_playwright:
+        description: "Skip the slow best-effort Playwright/Chromium install (captive-portal browser fallback)"
+        type: boolean
+        required: false
+        default: false
       base_image_url:
         description: "Override the Ubuntu base image URL (must match the checksum in image/config.env, or also set base_image_sha256)"
         required: false
@@ -89,6 +94,7 @@ jobs:
         env:
           GROW_MB: ${{ github.event.inputs.grow_mb || '3500' }}
           VASILI_HOSTNAME: ${{ github.event.inputs.hostname || 'vasili' }}
+          SKIP_PLAYWRIGHT: ${{ github.event.inputs.skip_playwright == 'true' && '1' || '0' }}
         run: |
           # Optional base-image override (keeps URL + checksum together).
           if [ -n "${{ github.event.inputs.base_image_url }}" ]; then
@@ -97,7 +103,7 @@ jobs:
           if [ -n "${{ github.event.inputs.base_image_sha256 }}" ]; then
             export BASE_IMAGE_SHA256="${{ github.event.inputs.base_image_sha256 }}"
           fi
-          sudo --preserve-env=GROW_MB,VASILI_HOSTNAME,BASE_IMAGE_URL,BASE_IMAGE_SHA256 \
+          sudo --preserve-env=GROW_MB,VASILI_HOSTNAME,BASE_IMAGE_URL,BASE_IMAGE_SHA256,SKIP_PLAYWRIGHT \
             WORK_DIR="$RUNNER_TEMP/vasili-image" \
             OUTPUT_DIR="$GITHUB_WORKSPACE/dist" \
             bash image/build.sh

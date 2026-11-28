@@ -89,6 +89,9 @@ python3 -m venv --system-site-packages "$VASILI_DIR/venv"
 # --------------------------------------------------------------------------
 # Playwright / Chromium captive-portal fallback (best-effort)
 # --------------------------------------------------------------------------
+if [ "${SKIP_PLAYWRIGHT:-0}" = "1" ]; then
+    warn "SKIP_PLAYWRIGHT=1 — skipping Chromium install (captive-portal browser fallback disabled)"
+else
 log "installing Playwright Chromium (best-effort)"
 export PLAYWRIGHT_BROWSERS_PATH="$VASILI_DIR/.playwright"
 # Hard-capped with `timeout`: this runs under qemu-user emulation, where a
@@ -104,6 +107,7 @@ else
     [ "$rc" -eq 124 ] \
         && warn "playwright install chromium timed out (20m) — captive-portal browser fallback disabled" \
         || warn "playwright install chromium failed — captive-portal browser fallback disabled"
+fi
 fi
 
 # --------------------------------------------------------------------------

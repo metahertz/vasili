@@ -185,7 +185,10 @@ echo "nameserver 1.1.1.1" > "$MNT/etc/resolv.conf"
 install -m 0755 "$HERE/provision.sh" "$MNT/tmp/provision.sh"
 
 log "running provision.sh inside the arm64 rootfs (this is the slow part)"
-chroot "$MNT" /bin/bash -euo pipefail /tmp/provision.sh "$VASILI_DIR" "$VASILI_HOSTNAME"
+# SKIP_PLAYWRIGHT=1 skips the slow best-effort Chromium install (captive-portal
+# fallback); it is inherited into the chroot environment by provision.sh.
+SKIP_PLAYWRIGHT="${SKIP_PLAYWRIGHT:-0}" \
+    chroot "$MNT" /bin/bash -euo pipefail /tmp/provision.sh "$VASILI_DIR" "$VASILI_HOSTNAME"
 
 # --------------------------------------------------------------------------
 # 5. Clean up the rootfs, unmount, zero free space, compress

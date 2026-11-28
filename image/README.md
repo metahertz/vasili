@@ -48,7 +48,9 @@ sudo ./image/build.sh                 # writes dist/vasili-raspi-arm64-<ver>.img
 ```
 
 Useful knobs (env vars, also workflow inputs): `GROW_MB`, `VASILI_HOSTNAME`,
-`BASE_IMAGE_URL` + `BASE_IMAGE_SHA256`. See `image/config.env`.
+`BASE_IMAGE_URL` + `BASE_IMAGE_SHA256`, and `SKIP_PLAYWRIGHT=1` (skip the slow
+best-effort Chromium install — the captive-portal browser fallback). See
+`image/config.env`.
 
 ## Flashing
 
