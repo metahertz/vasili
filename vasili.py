@@ -38,6 +38,7 @@ from known_networks_store import KnownNetworksStore
 from consent import ConsentManager
 from mac_manager import MacManager
 import network_isolation
+from system_manager import SystemManager, SystemBusyError, SystemTaskError
 
 # Configure logging with structured output, configurable levels, and file support
 # Set VASILI_LOG_LEVEL, VASILI_LOG_FILE, VASILI_LOG_FORMAT environment variables to customize
@@ -5692,6 +5693,12 @@ app = Flask(__name__)
 app.config['SECRET_KEY'] = 'vasili-secret-key-change-in-production'
 socketio = SocketIO(app, cors_allowed_origins='*')
 wifi_manager: Optional[WifiManager] = None
+# Device self-management (System page): git self-update + clone-to-disk. It runs
+# privileged operations in background threads and streams progress over the
+# 'system_progress' Socket.IO event. Independent of wifi_manager, so it works
+# even while hardware init is still in progress.
+system_manager = SystemManager(
+    emit=lambda payload: socketio.emit('system_progress', payload))
 # BLE out-of-band control interface (see ble_peripheral.py). Set in main();
 # the emit helpers push status to it so phones get the same updates the web UI
 # does. None when BLE is disabled or its stack is unavailable.
@@ -5721,7 +5728,10 @@ def _guard_until_ready():
     if app_is_ready():
         return None
     path = request.path or ''
-    if path.startswith('/api/'):
+    # The System API (self-update / disk clone) is independent of the WiFi
+    # stack, so it stays available during startup — handy for recovering a
+    # device that is wedged in init.
+    if path.startswith('/api/') and not path.startswith('/api/system/'):
         return jsonify({
             'status': 'initializing',
             'message': 'Vasili is starting up — hardware and database are coming online.',
@@ -5737,6 +5747,10 @@ def _init_app():
     wifi_manager.notification_manager._socketio_emit = socketio.emit
 
     config = get_config()
+    # Point the System manager at the configured install dir / git remote.
+    system_manager.install_dir = config.system.install_dir
+    system_manager.git_remote = config.system.git_remote
+    system_manager.git_branch = config.system.git_branch
     try:
         mongo_client = MongoClient(
             config.database.mongodb_uri, serverSelectionTimeoutMS=2000
@@ -5913,6 +5927,69 @@ def config_page():
 @app.route('/builder')
 def pipeline_builder_page():
     return render_template('builder.html')
+
+
+@app.route('/system')
+def system_page():
+    return render_template('system.html')
+
+
+# --- System management API (self-update from git + clone to another disk) ---
+# These drive the System page. Long operations run in background threads inside
+# system_manager and stream progress over the 'system_progress' Socket.IO event.
+@app.route('/api/system/info')
+def api_system_info():
+    info = system_manager.info()
+    info['busy'] = system_manager.busy()
+    info['job'] = system_manager.job_status()
+    return jsonify(info)
+
+
+@app.route('/api/system/update/check')
+def api_system_update_check():
+    return jsonify(system_manager.check_update())
+
+
+@app.route('/api/system/update/apply', methods=['POST'])
+def api_system_update_apply():
+    try:
+        return jsonify({'success': True, 'job': system_manager.start_update()})
+    except SystemBusyError as e:
+        return jsonify({'success': False, 'error': str(e)}), 409
+
+
+@app.route('/api/system/disks')
+def api_system_disks():
+    return jsonify({'disks': system_manager.list_disks(),
+                    'source_disk': system_manager.root_disk()})
+
+
+@app.route('/api/system/clone', methods=['POST'])
+def api_system_clone():
+    data = request.get_json(silent=True) or {}
+    target = (data.get('target') or '').strip()
+    confirm = (data.get('confirm') or '').strip()
+    try:
+        return jsonify({'success': True,
+                        'job': system_manager.start_clone(target, confirm)})
+    except SystemBusyError as e:
+        return jsonify({'success': False, 'error': str(e)}), 409
+    except SystemTaskError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+
+
+@app.route('/api/system/clone/cancel', methods=['POST'])
+def api_system_clone_cancel():
+    system_manager.cancel()
+    return jsonify({'success': True})
+
+
+@app.route('/api/system/service/restart', methods=['POST'])
+def api_system_service_restart():
+    data = request.get_json(silent=True) or {}
+    reboot = bool(data.get('reboot'))
+    system_manager.restart_service(reboot=reboot)
+    return jsonify({'success': True, 'rebooting': reboot})
 
 
 @app.route('/api/status')

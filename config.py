@@ -176,6 +176,24 @@ class BLEConfig:
 
 
 @dataclass
+class SystemConfig:
+    """Device self-management settings (System page: update + disk clone).
+
+    Used by system_manager.py to self-update the device from git and to clone
+    the running card to another disk. These are read-only boot settings; the
+    install dir is where vasili lives on the device and must be a git checkout
+    for the update feature (the SD-card image provisions it as one).
+    """
+
+    # Where vasili is installed on the device (the git checkout root).
+    install_dir: str = '/opt/vasili'
+    # Git remote to pull updates from.
+    git_remote: str = 'https://github.com/metahertz/vasili.git'
+    # Branch the device tracks for updates.
+    git_branch: str = 'main'
+
+
+@dataclass
 class VasiliConfig:
     """Main configuration container."""
 
@@ -193,6 +211,7 @@ class VasiliConfig:
     hostap: HostAPConfig = field(default_factory=HostAPConfig)
     known_networks: KnownNetworksConfig = field(default_factory=KnownNetworksConfig)
     ble: BLEConfig = field(default_factory=BLEConfig)
+    system: SystemConfig = field(default_factory=SystemConfig)
 
     @classmethod
     def from_dict(cls, data: dict) -> 'VasiliConfig':
@@ -298,6 +317,15 @@ class VasiliConfig:
                 device_name=ble_data.get('device_name', 'Vasili'),
                 require_pairing=ble_data.get('require_pairing', True),
                 allowed_devices=list(allowed) if isinstance(allowed, list) else [],
+            )
+
+        if 'system' in data:
+            sys_data = data['system'] or {}
+            config.system = SystemConfig(
+                install_dir=sys_data.get('install_dir', '/opt/vasili'),
+                git_remote=sys_data.get(
+                    'git_remote', 'https://github.com/metahertz/vasili.git'),
+                git_branch=sys_data.get('git_branch', 'main'),
             )
 
         if 'consent' in data:

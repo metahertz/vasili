@@ -175,3 +175,19 @@ ble:
   # allowed_devices:
   #   - "AA:BB:CC:DD:EE:FF"
   allowed_devices: []
+
+# ---------------------------------------------------------------------------
+# System self-management (the "System" page: update from git + clone to disk).
+# ---------------------------------------------------------------------------
+# These back the in-UI software update and SD->NVMe/USB clone features. They
+# are read at boot only (like the rest of this file). For "update from git" to
+# work, install_dir must be a git checkout with a reachable remote — the
+# SD-card image provisions it that way automatically; a deploy.sh-installed
+# device is converted to one on its first update.
+system:
+  # Where vasili is installed on the device (its git checkout root).
+  install_dir: "/opt/vasili"
+
+  # Git remote the device pulls updates from, and the branch it tracks.
+  git_remote: "https://github.com/metahertz/vasili.git"
+  git_branch: "main"

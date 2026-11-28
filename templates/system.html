@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vasili - System</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
+            background: #0d1117; color: #c9d1d9;
+            min-height: 100vh; padding: 16px; font-size: 13px;
+        }
+        .container { max-width: 800px; margin: 0 auto; }
+        .nav {
+            display: flex; justify-content: space-between; align-items: center;
+            margin-bottom: 24px; flex-wrap: wrap; gap: 8px;
+        }
+        .nav h1 { color: #58a6ff; font-size: 1.4em; }
+        .nav a {
+            text-decoration: none; color: #c9d1d9; padding: 6px 14px;
+            border: 1px solid #30363d; border-radius: 4px; background: #21262d;
+            font-family: inherit; font-size: 0.85em;
+        }
+        .nav a:hover { background: #30363d; }
+        .nav a.active { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+        .section {
+            background: #161b22; border: 1px solid #30363d;
+            border-radius: 6px; padding: 16px; margin-bottom: 16px;
+        }
+        .section h2 {
+            font-size: 0.95em; text-transform: uppercase; letter-spacing: 0.05em;
+            color: #8b949e; margin-bottom: 14px;
+            border-bottom: 1px solid #21262d; padding-bottom: 8px;
+        }
+        .kv { display: flex; flex-wrap: wrap; gap: 6px 24px; margin-bottom: 12px; }
+        .kv div { font-size: 0.9em; }
+        .kv .k { color: #8b949e; }
+        .kv .v { color: #c9d1d9; }
+        .muted { color: #8b949e; }
+        .ok { color: #3fb950; } .warn { color: #d29922; } .bad { color: #f85149; }
+        .mono { font-family: inherit; }
+
+        .badge {
+            font-size: 0.75em; padding: 2px 6px; border-radius: 3px;
+            font-weight: bold; text-transform: uppercase;
+        }
+        .badge-up { background: #23863533; color: #3fb950; }
+        .badge-down { background: #f8514933; color: #f85149; }
+        .badge-idle { background: #30363d; color: #8b949e; }
+
+        /* Buttons (config.html doesn't define .btn — include them here). */
+        .btn {
+            background: #21262d; color: #c9d1d9; border: 1px solid #30363d;
+            border-radius: 5px; padding: 7px 14px; font-family: inherit;
+            font-size: 0.85em; cursor: pointer;
+        }
+        .btn:hover { background: #30363d; }
+        .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+        .btn-primary { background: #238636; border-color: #238636; color: #fff; }
+        .btn-primary:hover { background: #2ea043; }
+        .btn-danger { background: #da3633; border-color: #da3633; color: #fff; }
+        .btn-danger:hover { background: #f85149; }
+        .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+        input[type=text] {
+            background: #0d1117; color: #c9d1d9; border: 1px solid #30363d;
+            border-radius: 5px; padding: 7px 10px; font-family: inherit;
+            font-size: 0.85em; width: 180px;
+        }
+        .disk {
+            display: flex; align-items: center; gap: 10px; padding: 10px;
+            border: 1px solid #21262d; border-radius: 6px; background: #0d1117;
+            margin-bottom: 8px;
+        }
+        .disk.disabled { opacity: 0.5; }
+        .disk .meta { flex: 1; }
+        .disk .meta .title { color: #58a6ff; font-weight: bold; }
+        .disk .meta .sub { color: #8b949e; font-size: 0.85em; }
+
+        .progress {
+            height: 10px; background: #0d1117; border: 1px solid #30363d;
+            border-radius: 5px; overflow: hidden; margin: 10px 0;
+        }
+        .progress > div { height: 100%; width: 0; background: #1f6feb; transition: width .3s; }
+        .log {
+            background: #010409; border: 1px solid #21262d; border-radius: 6px;
+            padding: 10px; height: 220px; overflow-y: auto; white-space: pre-wrap;
+            font-size: 0.8em; color: #8b949e; display: none;
+        }
+        .log.show { display: block; }
+        .changelog { margin: 8px 0; padding-left: 4px; }
+        .changelog div { font-size: 0.85em; color: #c9d1d9; padding: 1px 0; }
+        .phase { color: #58a6ff; font-size: 0.85em; margin-top: 6px; min-height: 1em; }
+
+        .toast {
+            position: fixed; bottom: 20px; right: 20px; background: #238636;
+            color: #fff; padding: 10px 16px; border-radius: 6px; font-size: 0.85em;
+            opacity: 0; transition: opacity .3s; pointer-events: none; max-width: 70vw;
+        }
+        .toast.show { opacity: 1; }
+        .toast.err { background: #da3633; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="nav">
+            <h1>VASILI System</h1>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <a href="/">Dashboard</a>
+                <a href="/builder">Pipelines</a>
+                <a href="/config">Settings</a>
+                <a href="/system" class="active">System</a>
+            </div>
+        </div>
+
+        <!-- ===================== Software update ===================== -->
+        <div class="section">
+            <h2>Software update</h2>
+            <div class="kv" id="info-kv"><div class="muted">Loading…</div></div>
+            <div id="update-area">
+                <div class="btn-row">
+                    <button class="btn" id="btn-check">Check for updates</button>
+                    <button class="btn btn-danger" id="btn-update" disabled>Update &amp; restart</button>
+                </div>
+                <div class="changelog" id="changelog"></div>
+                <div class="phase" id="update-phase"></div>
+                <div class="progress" id="update-progress" style="display:none"><div></div></div>
+                <div class="log" id="update-log"></div>
+            </div>
+        </div>
+
+        <!-- ===================== Clone to disk ===================== -->
+        <div class="section">
+            <h2>Clone this card to another disk</h2>
+            <p class="muted" style="margin-bottom:10px">
+                Copies the running system to an attached NVMe / USB / SATA disk and
+                makes it independently bootable (fresh machine-id + PARTUUIDs).
+                The target disk is <b>erased</b>. The running system disk can never
+                be chosen.
+            </p>
+            <div class="btn-row" style="margin-bottom:10px">
+                <button class="btn" id="btn-refresh-disks">Refresh disks</button>
+            </div>
+            <div id="disks"><div class="muted">Click “Refresh disks”.</div></div>
+            <div class="btn-row" id="clone-confirm-row" style="display:none;margin-top:10px">
+                <span class="muted">Type <b id="confirm-name" class="mono"></b> to confirm:</span>
+                <input type="text" id="confirm-input" autocomplete="off" spellcheck="false">
+                <button class="btn btn-danger" id="btn-clone" disabled>Start clone</button>
+                <button class="btn" id="btn-cancel-clone" style="display:none">Cancel</button>
+            </div>
+            <div class="phase" id="clone-phase"></div>
+            <div class="progress" id="clone-progress" style="display:none"><div></div></div>
+            <div class="log" id="clone-log"></div>
+        </div>
+
+        <!-- ===================== Service ===================== -->
+        <div class="section">
+            <h2>Service</h2>
+            <div class="btn-row">
+                <button class="btn" id="btn-restart">Restart vasili service</button>
+                <button class="btn btn-danger" id="btn-reboot">Reboot device</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="toast" id="toast"></div>
+
+    <script src="/static/socket.io.min.js"></script>
+    <script>
+    const el = id => document.getElementById(id);
+    const socket = io();
+    let currentInfo = {};
+    let selectedDisk = null;
+    let reconnectPoll = null;
+
+    function toast(msg, isErr) {
+        const t = el('toast');
+        t.textContent = msg;
+        t.classList.toggle('err', !!isErr);
+        t.classList.add('show');
+        setTimeout(() => t.classList.remove('show'), 2600);
+    }
+    function appendLog(logId, line) {
+        const box = el(logId);
+        box.classList.add('show');
+        box.textContent += line + '\n';
+        box.scrollTop = box.scrollHeight;
+    }
+
+    // -------- info / update --------
+    function renderInfo(info) {
+        currentInfo = info;
+        const svcClass = info.service === 'active' ? 'badge-up'
+            : (info.service === 'failed' ? 'badge-down' : 'badge-idle');
+        const git = info.has_git
+            ? `<div><span class="k">Branch:</span> <span class="v">${info.branch || '?'}</span></div>
+               <div><span class="k">Version:</span> <span class="v mono">${info.sha || '?'}${info.dirty ? ' <span class="warn">(modified)</span>' : ''}</span></div>`
+            : `<div class="warn">Not a git checkout — “Update” will convert it to one from ${info.remote}.</div>`;
+        el('info-kv').innerHTML = `
+            ${git}
+            <div><span class="k">Service:</span> <span class="badge ${svcClass}">${info.service || '?'}</span></div>
+            <div><span class="k">Root disk:</span> <span class="v mono">${info.root_disk || '?'}</span> <span class="muted">(${info.root_used || '?'} used)</span></div>
+            <div><span class="k">Uptime:</span> <span class="v">${info.uptime || '?'}</span></div>`;
+    }
+    function loadInfo() {
+        return fetch('/api/system/info').then(r => r.json()).then(renderInfo).catch(() => {});
+    }
+
+    el('btn-check').onclick = function () {
+        this.disabled = true; this.textContent = 'Checking…';
+        el('changelog').innerHTML = '';
+        fetch('/api/system/update/check').then(r => r.json()).then(d => {
+            this.disabled = false; this.textContent = 'Check for updates';
+            if (d.error) { toast(d.error, true); return; }
+            if (!d.has_git) {
+                el('changelog').innerHTML = '<div class="warn">No git checkout; “Update” will bootstrap one.</div>';
+                el('btn-update').disabled = false;
+                el('btn-update').textContent = 'Convert to git checkout & update';
+                return;
+            }
+            if (d.behind === 0) {
+                el('changelog').innerHTML = '<div class="ok">Already up to date.</div>';
+                el('btn-update').disabled = true;
+            } else {
+                el('changelog').innerHTML =
+                    `<div class="ok">${d.behind} new commit(s) → ${d.remote_sha}:</div>` +
+                    d.changelog.map(c => `<div class="mono">· ${c.replace(/</g, '&lt;')}</div>`).join('');
+                el('btn-update').disabled = false;
+            }
+        }).catch(() => { this.disabled = false; this.textContent = 'Check for updates'; toast('Check failed', true); });
+    };
+
+    el('btn-update').onclick = function () {
+        const msg = currentInfo.has_git
+            ? 'Update to the latest origin/' + (currentInfo.tracking_branch || 'main') +
+              ' and restart the service?\n\nLocal uncommitted changes will be discarded.'
+            : 'Convert /opt/vasili into a git checkout of ' + currentInfo.tracking_branch +
+              ' and restart?\n\nThis replaces local files with the published version.';
+        if (!confirm(msg)) return;
+        el('update-log').textContent = '';
+        el('update-progress').style.display = '';
+        this.disabled = true; el('btn-check').disabled = true;
+        fetch('/api/system/update/apply', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' }, body: '{}' })
+            .then(r => r.json()).then(d => {
+                if (!d.success) { toast(d.error || 'Update failed', true);
+                    this.disabled = false; el('btn-check').disabled = false; }
+            }).catch(() => toast('Update failed to start', true));
+    };
+
+    // -------- disks / clone --------
+    el('btn-refresh-disks').onclick = function () {
+        this.disabled = true;
+        fetch('/api/system/disks').then(r => r.json()).then(d => {
+            this.disabled = false;
+            const box = el('disks');
+            if (!d.disks || !d.disks.length) { box.innerHTML = '<div class="muted">No disks found.</div>'; return; }
+            box.innerHTML = '';
+            d.disks.forEach(disk => {
+                const row = document.createElement('div');
+                row.className = 'disk' + (disk.is_source || disk.readonly ? ' disabled' : '');
+                const tag = disk.is_source ? ' <span class="badge badge-up">system</span>'
+                    : (disk.mountpoints.length ? ' <span class="badge badge-idle">mounted</span>' : '');
+                row.innerHTML = `
+                    <input type="radio" name="disk" value="${disk.path}" ${(disk.is_source || disk.readonly || disk.mountpoints.length) ? 'disabled' : ''}>
+                    <div class="meta">
+                        <div class="title mono">${disk.path}${tag}</div>
+                        <div class="sub">${disk.size_h} · ${disk.model} · ${disk.tran}${disk.removable ? ' · removable' : ''}</div>
+                    </div>`;
+                const radio = row.querySelector('input');
+                radio.onchange = () => selectDisk(disk);
+                box.appendChild(row);
+            });
+        }).catch(() => { this.disabled = false; toast('Disk list failed', true); });
+    };
+    function selectDisk(disk) {
+        selectedDisk = disk;
+        el('confirm-name').textContent = disk.name;
+        el('clone-confirm-row').style.display = '';
+        el('confirm-input').value = '';
+        el('btn-clone').disabled = true;
+        el('confirm-input').focus();
+    }
+    el('confirm-input').oninput = function () {
+        el('btn-clone').disabled = !selectedDisk || this.value.trim() !== selectedDisk.name;
+    };
+    el('btn-clone').onclick = function () {
+        if (!selectedDisk) return;
+        if (!confirm('ERASE ' + selectedDisk.path + ' (' + selectedDisk.size_h +
+                     ') and clone the running system onto it?')) return;
+        el('clone-log').textContent = '';
+        el('clone-progress').style.display = '';
+        this.disabled = true; el('btn-refresh-disks').disabled = true;
+        el('btn-cancel-clone').style.display = '';
+        fetch('/api/system/clone', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target: selectedDisk.path, confirm: el('confirm-input').value.trim() }) })
+            .then(r => r.json()).then(d => {
+                if (!d.success) { toast(d.error || 'Clone failed', true); resetCloneButtons(); }
+            }).catch(() => { toast('Clone failed to start', true); resetCloneButtons(); });
+    };
+    el('btn-cancel-clone').onclick = function () {
+        fetch('/api/system/clone/cancel', { method: 'POST' });
+        toast('Cancelling…');
+    };
+    function resetCloneButtons() {
+        el('btn-clone').disabled = false; el('btn-refresh-disks').disabled = false;
+        el('btn-cancel-clone').style.display = 'none';
+    }
+
+    // -------- service --------
+    el('btn-restart').onclick = function () {
+        if (!confirm('Restart the vasili service?')) return;
+        fetch('/api/system/service/restart', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' }, body: '{}' })
+            .then(() => { toast('Restarting…'); startReconnectWatch(); });
+    };
+    el('btn-reboot').onclick = function () {
+        if (!confirm('Reboot the device now?')) return;
+        fetch('/api/system/service/restart', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reboot: true }) })
+            .then(() => { toast('Rebooting…'); startReconnectWatch(); });
+    };
+
+    // -------- live progress --------
+    socket.on('system_progress', p => {
+        const isUpdate = p.job === 'update';
+        const logId = isUpdate ? 'update-log' : 'clone-log';
+        const phaseId = isUpdate ? 'update-phase' : 'clone-phase';
+        const progId = isUpdate ? 'update-progress' : 'clone-progress';
+        if (p.phase) el(phaseId).textContent = p.phase + (p.error ? ': ' + p.error : '');
+        if (p.pct != null) { el(progId).style.display = ''; el(progId).firstElementChild.style.width = p.pct + '%'; }
+        if (p.line) appendLog(logId, p.line);
+        if (p.phase === 'restarting') { toast('Updated — restarting, reconnecting…'); startReconnectWatch(); }
+        if (p.done) {
+            if (p.error) { toast((isUpdate ? 'Update' : 'Clone') + ' failed: ' + p.error, true); }
+            else if (!isUpdate) { toast('Clone complete'); el(progId).firstElementChild.style.width = '100%'; }
+            if (!isUpdate) resetCloneButtons();
+        }
+    });
+
+    // After a restart/reboot, poll until the backend answers again (and the SHA
+    // may have changed), then refresh.
+    function startReconnectWatch() {
+        if (reconnectPoll) return;
+        let tries = 0;
+        reconnectPoll = setInterval(() => {
+            tries++;
+            fetch('/api/system/info').then(r => r.json()).then(info => {
+                clearInterval(reconnectPoll); reconnectPoll = null;
+                renderInfo(info);
+                el('btn-update').disabled = true; el('btn-check').disabled = false;
+                el('update-phase').textContent = 'back online';
+                toast('Back online' + (info.sha ? ' · ' + info.sha : ''));
+            }).catch(() => { if (tries > 120) { clearInterval(reconnectPoll); reconnectPoll = null; } });
+        }, 2000);
+    }
+
+    loadInfo();
+    </script>
+</body>
+</html>

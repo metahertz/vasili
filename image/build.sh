@@ -152,15 +152,19 @@ if [ -n "$BOOT_PART" ]; then
     mount "$BOOT_PART" "$MNT/boot/firmware" 2>/dev/null || warn "could not mount boot partition"
 fi
 
-log "staging vasili source into ${VASILI_DIR}"
+log "cloning vasili into ${VASILI_DIR} (real git checkout → enables in-UI self-update)"
 DEST="$MNT$VASILI_DIR"
 mkdir -p "$DEST"
-# Export the tracked tree at HEAD (clean + reproducible), then drop the parts
-# that are dev-only and never shipped to a device.
-git -C "$REPO_ROOT" archive --format=tar HEAD | tar -x -C "$DEST"
-rm -rf "$DEST"/tests "$DEST"/ios "$DEST"/helper "$DEST"/image \
-       "$DEST"/.github "$DEST"/docs "$DEST"/Downloads \
-       "$DEST"/deploy.sh "$DEST"/*.md 2>/dev/null || true
+# Clone the repo at the built commit so the device is a proper git checkout
+# (the System page's "update from git" needs .git + a remote). We clone the
+# local workspace (works offline in CI), pin HEAD to the exact built commit on
+# a branch named "$VASILI_BRANCH", then repoint origin at the public remote so
+# the device fetches real updates from there.
+HEAD_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+git clone --no-local "file://$REPO_ROOT" "$DEST"
+git -C "$DEST" checkout -q -B "$VASILI_BRANCH" "$HEAD_SHA"
+git -C "$DEST" remote set-url origin "$GIT_REMOTE_URL"
+log "  checkout: $(git -C "$DEST" rev-parse --short HEAD) on ${VASILI_BRANCH}, origin=${GIT_REMOTE_URL}"
 
 log "applying overlay"
 cp -a "$HERE/overlay/." "$MNT/"

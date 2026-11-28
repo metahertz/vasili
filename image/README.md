@@ -20,6 +20,13 @@ vasili with no SSH install step. This is the turnkey alternative to
   automatically.
 - **Default login:** Ubuntu's stock `ubuntu` / `ubuntu` (you are forced to
   change the password on first login). SSH is enabled.
+- **In-UI maintenance:** the device is provisioned as a **git checkout**
+  (origin = `GIT_REMOTE_URL`, tracking `VASILI_BRANCH`), so the web UI's
+  **System** page can update it from git (fetch + reset + pip + restart) and
+  **clone the running card to an attached NVMe/USB/SATA disk**. Cloning makes a
+  distinct bootable disk (fresh machine-id + new PARTUUIDs, cmdline/fstab
+  rewritten). On Raspberry Pi, *booting* from NVMe/USB may still need a one-time
+  firmware boot-order change (the clone step prints a reminder).
 
 "Best-effort" means the build never fails just because MongoDB or Chromium
 could not be installed on the target arch — vasili degrades gracefully (no

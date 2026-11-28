@@ -33,7 +33,8 @@ apt-get install -y -qq --no-install-recommends \
     iodine wireguard-tools \
     build-essential libnetfilter-queue-dev \
     bluez python3-dbus python3-gi gir1.2-glib-2.0 \
-    gnupg curl ca-certificates
+    gnupg curl ca-certificates \
+    git rsync cloud-guest-utils dosfstools e2fsprogs parted
 
 # NetworkManager must own the WiFi devices (the stock server image uses
 # netplan/networkd). vasili drives connections through nmcli.
