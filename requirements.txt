@@ -5,7 +5,6 @@ speedtest-cli
 netifaces2
 python-iptables
 pyyaml
-pyarchops-dnsmasq
 requests
 cryptography
 # Headless-browser captive-portal fallback (JS-only / tickbox portals).
