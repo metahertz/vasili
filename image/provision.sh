@@ -91,12 +91,19 @@ python3 -m venv --system-site-packages "$VASILI_DIR/venv"
 # --------------------------------------------------------------------------
 log "installing Playwright Chromium (best-effort)"
 export PLAYWRIGHT_BROWSERS_PATH="$VASILI_DIR/.playwright"
-if "$VASILI_DIR/venv/bin/python" -m playwright install chromium; then
-    "$VASILI_DIR/venv/bin/python" -m playwright install-deps chromium \
-        || warn "playwright install-deps failed — browser fallback degrades until deps present"
+# Hard-capped with `timeout`: this runs under qemu-user emulation, where a
+# wedged download or a browser self-check can stall indefinitely. It is
+# best-effort, so a timeout (exit 124) degrades to a warning like any other
+# failure rather than hanging the whole image build.
+if timeout 1200 "$VASILI_DIR/venv/bin/python" -m playwright install chromium; then
+    timeout 900 "$VASILI_DIR/venv/bin/python" -m playwright install-deps chromium \
+        || warn "playwright install-deps failed/timed out — browser fallback degrades until deps present"
     log "Playwright Chromium ready"
 else
-    warn "playwright install chromium failed — captive-portal browser fallback disabled"
+    rc=$?
+    [ "$rc" -eq 124 ] \
+        && warn "playwright install chromium timed out (20m) — captive-portal browser fallback disabled" \
+        || warn "playwright install chromium failed — captive-portal browser fallback disabled"
 fi
 
 # --------------------------------------------------------------------------
