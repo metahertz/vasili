@@ -83,8 +83,13 @@ log "creating venv + installing Python deps"
 # --system-site-packages so the distro python3-dbus / python3-gi satisfy the
 # BLE + D-Bus requirements without compiling dbus-python / PyGObject here.
 python3 -m venv --system-site-packages "$VASILI_DIR/venv"
-"$VASILI_DIR/venv/bin/pip" install --no-cache-dir --upgrade pip
-"$VASILI_DIR/venv/bin/pip" install --no-cache-dir -r "$VASILI_DIR/requirements.txt"
+# --no-compile is critical here: this install runs under qemu-user emulation,
+# where byte-compiling the thousands of .py files pulled in by ansible (a
+# transitive dep of pyarchops-dnsmasq) takes *longer than the entire CI job*.
+# The .pyc files are only a startup cache — Python regenerates them lazily on
+# the real device on first run — so skipping them just makes the build finish.
+"$VASILI_DIR/venv/bin/pip" install --no-cache-dir --no-compile --upgrade pip
+"$VASILI_DIR/venv/bin/pip" install --no-cache-dir --no-compile -r "$VASILI_DIR/requirements.txt"
 
 # --------------------------------------------------------------------------
 # Playwright / Chromium captive-portal fallback (best-effort)

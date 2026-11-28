@@ -55,7 +55,7 @@ jobs:
     # target base image — and still ships the `qemu-user-static` package
     # (renamed to a virtual package on 26.04/resolute, which broke the build).
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
