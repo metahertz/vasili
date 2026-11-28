@@ -45,7 +45,11 @@ jobs:
   build:
     name: Build image
     needs: selftest
-    runs-on: ubuntu-latest
+    # Pinned (not ubuntu-latest): the privileged loop/chroot/qemu build is
+    # sensitive to the runner image. 24.04 is noble — the same series as the
+    # target base image — and still ships the `qemu-user-static` package
+    # (renamed to a virtual package on 26.04/resolute, which broke the build).
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -62,14 +66,24 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qemu-user-static binfmt-support \
+            binfmt-support \
             cloud-guest-utils e2fsprogs dosfstools gdisk zerofree \
             xz-utils curl parted
-          # Confirm arm64 binfmt is registered (qemu-user-static registers it
-          # with the F flag, which is what makes the chroot work).
+          # The static qemu + binfmt package was renamed: 'qemu-user-static' on
+          # <=24.04 (noble), a virtual package provided by 'qemu-user-binfmt' on
+          # 26.04 (resolute). Install whichever the runner actually offers.
+          if apt-cache show qemu-user-static >/dev/null 2>&1 \
+             && sudo apt-get install -y --no-install-recommends qemu-user-static 2>/dev/null; then
+            echo "installed qemu-user-static"
+          else
+            sudo apt-get install -y --no-install-recommends qemu-user-binfmt
+          fi
+          # The chroot runs arm64 binaries by filename (qemu-aarch64-static);
+          # make sure both the interpreter and the binfmt registration exist.
+          command -v qemu-aarch64-static
           test -e /proc/sys/fs/binfmt_misc/qemu-aarch64 \
             || sudo update-binfmts --enable qemu-aarch64
-          cat /proc/sys/fs/binfmt_misc/qemu-aarch64 | head -3
+          head -3 /proc/sys/fs/binfmt_misc/qemu-aarch64
 
       - name: Build SD-card image
         env:
