@@ -3583,7 +3583,31 @@ class PipelineModule(ConnectionModule):
         for stage in self.stages:
             stage._module_config = module_config
         self.consent_manager = consent_manager
-        self.last_stage_log: list[dict] = []
+        # Per-attempt stage log, backed by thread-local storage.
+        #
+        # A single pipeline instance is shared across every network of its
+        # type, and scan_and_connect runs one attempt per card in parallel, so
+        # two SSIDs on the same AP (e.g. both WPA2) hit the SAME instance
+        # concurrently. A plain instance list would let those threads clobber
+        # each other's stage log — making an attempt on one SSID display the
+        # stages (and credential-lookup SSID) of a sibling attempt on the same
+        # AP. Thread-local storage keeps each attempt's log separate;
+        # _try_network reads module.last_stage_log in the same thread that ran
+        # connect(), so it always gets that attempt's own log.
+        self._stage_log_tls = threading.local()
+
+    @property
+    def last_stage_log(self) -> list:
+        """This thread's stage log (created lazily, reset per connect())."""
+        log = getattr(self._stage_log_tls, 'entries', None)
+        if log is None:
+            log = []
+            self._stage_log_tls.entries = log
+        return log
+
+    @last_stage_log.setter
+    def last_stage_log(self, value: list):
+        self._stage_log_tls.entries = value
 
     def _hydrate_phases(self, layout: list) -> list:
         """Rebuild ``phases`` from a saved ``[name | [name, ...]]`` layout.
