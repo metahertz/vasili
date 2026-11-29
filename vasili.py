@@ -2531,6 +2531,58 @@ class WifiCardManager:
 
             return len(self.cards)
 
+    def refresh_cards(self) -> int:
+        """Incrementally add WiFi interfaces that appeared since enumeration.
+
+        ``scan_for_cards`` rebuilds ``self.cards`` from scratch, which would
+        orphan any card currently leased (the scanner, an AP card) and is only
+        safe at startup. This instead *only adds* interfaces not already
+        represented, never removing or replacing an existing card — so it is
+        safe to call at any time, including during HostAP boot retries.
+
+        The failure this fixes: the onboard Pi radio (brcmfmac) often finishes
+        loading firmware a few seconds *after* the service starts, so the
+        single boot-time ``scan_for_cards`` misses it and HostAP never finds a
+        card. Re-enumerating on each start attempt lets a late radio be picked
+        up within the retry window instead of waiting for a lucky reboot.
+
+        Returns the number of cards added.
+        """
+        with self._lock:
+            config = get_config()
+            try:
+                interfaces = netifaces.interfaces()
+            except Exception as e:
+                logger.debug(f'refresh_cards: interface enumeration failed: {e}')
+                return 0
+
+            existing = {c.interface for c in self.cards}
+            added = 0
+            for interface in interfaces:
+                if interface in existing:
+                    continue
+                if not os.path.isdir(f'/sys/class/net/{interface}/wireless'):
+                    continue
+                if interface in config.interfaces.excluded:
+                    continue
+                try:
+                    card = WifiCard(interface, mac_manager=self.mac_manager)
+                    self.cards.append(card)
+                    added += 1
+                    logger.info(f'Hot-added WiFi card (late enumeration): {interface}')
+                except Exception as e:
+                    logger.warning(f'refresh_cards: skipping {interface}: {e}')
+
+            # If we had no cards before (degraded boot) make sure a scanning
+            # card gets designated now that one has appeared.
+            if added and not self._scanning_card and self.cards:
+                self._scanning_card = self.cards[0]
+                try:
+                    self._scanning_card.ensure_nm_managed()
+                except Exception:
+                    pass
+            return added
+
     def lease_card(self, for_scanning: bool = False,
                    holder: str = 'vasili') -> Optional[WifiCard]:
         """
@@ -4742,6 +4794,12 @@ class WifiManager:
             return {'success': False, 'error': 'hostapd is not installed',
                     'permanent': True}
 
+        # Re-enumerate first: the AP radio (esp. the onboard brcmfmac) may have
+        # finished coming up *after* the single boot-time scan_for_cards, so a
+        # late card is otherwise never seen. Safe incremental add — never
+        # touches leased cards.
+        self.card_manager.refresh_cards()
+
         interface = conf.get('interface')
         if not interface:
             # Pick an AP-capable connection card (prefer the *last* one,
@@ -4767,6 +4825,17 @@ class WifiManager:
         # what made HostAP look like a "scheduled" network rather than a
         # permanent reservation.
         if not HostAP.interface_supports_ap(interface):
+            # Distinguish "radio not enumerated yet" (a boot-timing race — the
+            # phy/netdev simply isn't present at this instant) from "interface
+            # exists but its phy genuinely lacks AP mode" (a real hardware
+            # limitation). The former MUST stay retryable: treating it as
+            # permanent would let a slow-to-appear radio disable auto-start for
+            # good, so the AP never returns until the user re-enables it.
+            present = os.path.isdir(f'/sys/class/net/{interface}/wireless')
+            if not present:
+                err = f'{interface} not present yet — waiting for radio'
+                self._hostap_last_error = err
+                return {'success': False, 'error': err, 'permanent': False}
             err = f'{interface} does not support AP mode'
             self._hostap_last_error = err
             return {'success': False, 'error': err, 'permanent': True}
@@ -4875,18 +4944,32 @@ class WifiManager:
             **capability,
         }
 
-    def _load_hostap_config(self) -> dict:
-        """Load saved HostAP config from MongoDB."""
+    def _read_hostap_config(self) -> tuple[dict, bool]:
+        """Read saved HostAP config. Returns ``(config, reachable)``.
+
+        ``reachable`` is False when MongoDB could not be contacted at all, so a
+        caller can distinguish "DB not ready yet" from a genuine
+        ``enabled: false``. At boot, ``mongod`` may still be starting when this
+        runs; without this distinction a not-yet-ready DB reads as {} and the
+        AP is silently skipped for the whole boot. The explicit ``ping`` forces
+        a real connection check rather than lazy deferral.
+        """
         try:
             config = get_config()
             client = MongoClient(
                 config.database.mongodb_uri, serverSelectionTimeoutMS=2000
             )
+            client.admin.command('ping')
             mdb = client[config.database.db_name]
             doc = mdb['hostap_config'].find_one({'_id': 'hostap'})
-            return doc.get('config', {}) if doc else {}
-        except Exception:
-            return {}
+            return (doc.get('config', {}) if doc else {}), True
+        except Exception as e:
+            logger.debug(f'HostAP config read failed (Mongo unreachable?): {e}')
+            return {}, False
+
+    def _load_hostap_config(self) -> dict:
+        """Load saved HostAP config from MongoDB ({} if unavailable)."""
+        return self._read_hostap_config()[0]
 
     def _save_hostap_config(self, conf: dict):
         """Merge ``conf`` into the saved HostAP document.
@@ -5103,19 +5186,38 @@ class WifiManager:
     def _boot_hostap_check(self):
         """Called once at startup to auto-start AP from saved config.
 
-        Runs the actual bring-up in a daemon thread so a transiently-failing
-        AP (with internal hostapd retries) never delays startup or scanning.
+        Runs the whole bring-up — including reading the saved config — in a
+        daemon thread so neither a not-yet-ready MongoDB nor a transiently
+        failing AP ever delays startup or scanning.
         """
-        saved = self._load_hostap_config()
-        if not saved or not saved.get('enabled'):
-            return
-
         threading.Thread(
-            target=self._do_boot_hostap_check, args=(saved,),
+            target=self._do_boot_hostap_check, args=(None,),
             name='hostap-boot', daemon=True,
         ).start()
 
-    def _do_boot_hostap_check(self, saved: dict):
+    def _do_boot_hostap_check(self, saved: Optional[dict]):
+        # Read the saved config here (in the daemon thread) rather than inline,
+        # retrying while MongoDB is unreachable: at boot mongod may still be
+        # coming up, and a bare read would return {} and be mistaken for a
+        # genuine 'disabled', silently skipping the AP for the whole boot.
+        if saved is None:
+            reachable = False
+            for delay in (0, 1, 2, 3, 5, 8):
+                if delay:
+                    time.sleep(delay)
+                saved, reachable = self._read_hostap_config()
+                if reachable:
+                    break
+            if not reachable:
+                logger.warning(
+                    'HostAP boot check: MongoDB never became reachable — '
+                    'cannot read saved config; skipping auto-start this boot'
+                )
+                return
+            if not saved or not saved.get('enabled'):
+                logger.info('HostAP not enabled in saved config — skipping boot start')
+                return
+
         logger.info('Saved HostAP config has enabled=true — attempting boot start')
         result = self.start_hostap(saved)
         if result.get('success'):
