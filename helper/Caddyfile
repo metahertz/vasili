@@ -1,0 +1,41 @@
+# Reverse proxy fronting the vasili-helper UI with TLS.
+#
+# Runs host-networked (see docker-compose.yml) so it binds :80/:443 on the host
+# and reaches the helper's plain-HTTP port on 127.0.0.1:8080.
+#
+# Two auth paths — deliberately NOT stacked:
+#   1. /api/* carrying a bearer token  -> passed straight through; the app
+#      validates the token itself (require_auth). No basic auth on this path, so
+#      programmatic clients authenticate with the app-specific token over TLS
+#      only, never double-gated through basic auth.
+#   2. Everything else (the browser UI, and any /api/* call WITHOUT a token) ->
+#      basic-auth login, after which the app token is injected upstream so a
+#      logged-in operator never has to paste it.
+#
+# Secrets come from helper/.env (loaded via env_file in docker-compose.yml):
+# HELPER_UI_USER / HELPER_UI_HASH (bcrypt) / HELPER_TOKEN.
+
+{$HELPER_UI_DOMAIN:tep1.metahertz.co.uk} {
+	# API calls that already present a non-empty bearer token: token auth only,
+	# no basic auth. The regex requires at least one character after "Bearer ",
+	# so a tokenless browser call (empty "Bearer ") falls through to the UI
+	# handler below and gets the injected token instead.
+	@api_token {
+		path /api/*
+		header_regexp Authorization "^Bearer .+"
+	}
+	handle @api_token {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	# Browser UI + any tokenless /api/* call: regular web auth, then inject the
+	# app's bearer token on the upstream request so the operator only logs in.
+	handle {
+		basic_auth {
+			{$HELPER_UI_USER:admin} {$HELPER_UI_HASH}
+		}
+		reverse_proxy 127.0.0.1:8080 {
+			header_up Authorization "Bearer {$HELPER_TOKEN}"
+		}
+	}
+}

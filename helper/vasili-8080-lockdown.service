@@ -1,0 +1,15 @@
+# Re-applies the :8080 public-access lockdown at boot (see
+# vasili-8080-lockdown.sh). Install to /etc/systemd/system/, then:
+#   systemctl enable --now vasili-8080-lockdown.service
+[Unit]
+Description=Block public access to vasili-helper :8080 (HTTPS via Caddy only)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/vasili-8080-lockdown.sh
+
+[Install]
+WantedBy=multi-user.target

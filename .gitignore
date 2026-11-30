@@ -46,3 +46,6 @@ Thumbs.db
 
 # Vasili secrets — Fernet key for known-network credential vault
 .vasili-master.key
+
+# Helper reverse-proxy secrets (basic-auth bcrypt hash + bearer token)
+helper/.env

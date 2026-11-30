@@ -77,6 +77,40 @@ pin a token; otherwise one is generated on first boot and printed to
 `docker logs`. The token also lives in `/etc/vasili-helper/config.json`
 inside the named volume.
 
+## TLS + web login (Caddy reverse proxy)
+
+The compose file includes an optional **Caddy** service that fronts the UI
+with HTTPS (automatic Let's Encrypt) and a browser login, so the helper
+never has to be exposed as plain HTTP. It is host-networked and proxies to
+the helper's `127.0.0.1:8080`, so the `vasili-helper` container is not
+modified by it.
+
+1. Copy `helper/.env.example` to `helper/.env` and fill in:
+   - `HELPER_UI_DOMAIN` — a hostname whose A/AAAA records point at this host
+     (port 80 reachable for the ACME challenge).
+   - `HELPER_UI_USER` / `HELPER_UI_HASH` — the operator login. Generate the
+     bcrypt hash with
+     `docker run --rm caddy:2.8-alpine caddy hash-password --plaintext '<pw>'`.
+   - `HELPER_TOKEN` — the helper's existing bearer token (read it with
+     `docker exec vasili-helper python3 -c 'import json;print(json.load(open("/etc/vasili-helper/config.json"))["auth_token"])'`),
+     so Caddy can inject it upstream and the operator only does the browser
+     login.
+2. `docker compose -f helper/docker-compose.yml up -d caddy`.
+
+Auth model (deliberately **not** double-layered):
+
+| Request | Auth |
+|---|---|
+| `/api/*` **with** a bearer token | token only — passed straight to the app, which validates it (no basic auth) |
+| `/api/*` **without** a token, or any UI page | browser basic-auth login; Caddy then injects the token upstream |
+
+Lock the plain-HTTP port down so HTTPS is the only public path: install
+`helper/vasili-8080-lockdown.sh` to `/usr/local/sbin/` and
+`helper/vasili-8080-lockdown.service` to `/etc/systemd/system/`, then
+`systemctl enable --now vasili-8080-lockdown.service`. It adds a
+`DOCKER-USER` rule dropping external (eth0-ingress) traffic to `:8080`
+while leaving Caddy's loopback path intact, and re-applies it on boot.
+
 ## Wordlist
 
 `rockyou.txt` is **not** bundled (license + size). Click "Download

@@ -29,6 +29,29 @@ services:
       - helper-config:/etc/vasili-helper
       - helper-state:/var/lib/vasili-helper
 
+  # TLS + basic-auth reverse proxy in front of the helper UI.
+  # Host-networked on purpose: it binds :80/:443 on the host and proxies to the
+  # helper's already-published 127.0.0.1:8080, so the vasili-helper container
+  # above is NOT modified or recreated — adding this never bounces the tunnels.
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: vasili-helper-caddy
+    restart: unless-stopped
+    network_mode: host
+    # env_file (not `environment:` interpolation) so the bcrypt hash in
+    # HELPER_UI_HASH is passed through literally — compose's ${VAR} substitution
+    # would otherwise mangle the '$' characters in the hash.
+    env_file:
+      - .env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - vasili-helper
+
 volumes:
   helper-config:
   helper-state:
+  caddy-data:
+  caddy-config:

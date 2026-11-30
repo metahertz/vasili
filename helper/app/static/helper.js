@@ -227,10 +227,11 @@ function copyClientConfig() {
 }
 
 async function boot() {
-    if (!getToken()) {
-        el('token-prompt').classList.remove('hidden');
-        return;
-    }
+    // When reached through the Caddy reverse proxy, the bearer token is
+    // injected upstream after the browser basic-auth login, so no local token
+    // is needed. Proceed straight to loading; if the API answers 401 (e.g.
+    // someone hit :8080 directly, bypassing the proxy), api() re-shows the
+    // token prompt as a fallback.
     el('token-prompt').classList.add('hidden');
     await loadConfig();
     refreshStatus();
