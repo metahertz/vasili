@@ -90,7 +90,10 @@ modified by it.
      (port 80 reachable for the ACME challenge).
    - `HELPER_UI_USER` / `HELPER_UI_HASH` — the operator login. Generate the
      bcrypt hash with
-     `docker run --rm caddy:2.8-alpine caddy hash-password --plaintext '<pw>'`.
+     `docker run --rm caddy:2.8-alpine caddy hash-password --plaintext '<pw>'`,
+     then **double every `$`** in it (`$` → `$$`) because docker compose
+     interpolates `env_file` values. `.env.example` has a one-liner that emits
+     an already-escaped line.
    - `HELPER_TOKEN` — the helper's existing bearer token (read it with
      `docker exec vasili-helper python3 -c 'import json;print(json.load(open("/etc/vasili-helper/config.json"))["auth_token"])'`),
      so Caddy can inject it upstream and the operator only does the browser
