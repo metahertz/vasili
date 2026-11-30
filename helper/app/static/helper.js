@@ -22,10 +22,16 @@ function saveToken() {
 }
 
 async function api(path, opts = {}) {
+    // Only send a bearer header when we actually hold a token. Behind the Caddy
+    // proxy there is no stored token: omitting the header lets the browser send
+    // its Basic-auth credential (from the page login), which Caddy validates and
+    // then swaps for the real token upstream. Sending an empty "Bearer " instead
+    // would override that Basic credential and be rejected (401 -> token prompt).
+    const token = getToken();
     const headers = Object.assign(
         { 'Content-Type': 'application/json' },
         opts.headers || {},
-        { Authorization: 'Bearer ' + getToken() },
+        token ? { Authorization: 'Bearer ' + token } : {},
     );
     const resp = await fetch(path, Object.assign({}, opts, { headers }));
     if (resp.status === 401) {
